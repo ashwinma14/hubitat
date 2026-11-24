@@ -6,6 +6,8 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.67 - dusk lamps follow the dusk: brightness rises from 1% as the outdoor light falls, and the color drifts
+ *                  from 2700 K through amber to orange-red by the cutoff; a lamp touched by hand is left for the evening
  *  Version: 1.66 - dusk lamps: lamps in another room (the nursery's giraffe lamp) go on once per evening between sunset
  *                  and a cutoff while somebody is downstairs; never in an empty house, never twice, never switched off
  *  Version: 1.65 - the dawn curve takes at least dawnMinMinutes (10): on a weekend predawn ends after first light, and the
@@ -153,7 +155,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.66" }
+def appVersion() { return "1.67" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -299,11 +301,14 @@ def mainPage() {
         }
 
         section("<b>Dusk lamps (another room)</b>") {
-            paragraph "Lamps outside the great room, such as a child's bedroom lamp, that should be on when it gets dark and somebody is home. They are switched on once per evening: at sunset if somebody is downstairs, or at the first movement downstairs after sunset, and never after the cutoff. Nothing here switches them off, and an empty house never switches them on."
+            paragraph "Lamps outside the great room, such as a child's bedroom lamp, that should be on when it gets dark and somebody is home. Once per evening, while somebody is downstairs, they come up gradually as it gets dark outside and their color drifts warmer until the cutoff. Nothing here switches them off, an empty house never switches them on, and a lamp switched off or changed by hand is left alone for the rest of that evening."
             input "duskLamps", "capability.switchLevel", title: "Lamps to switch on at dusk", required: false, multiple: true
-            input "duskLampOffset", "number", title: "Minutes after sunset (negative = before)", defaultValue: 0, width: 4
-            input "duskLampCutoff", "text", title: "Never switch them on after (HH:mm, 24h)", defaultValue: "20:00", width: 4
-            input "duskLampLevel", "number", title: "Brightness", defaultValue: 100, width: 4
+            input "duskLampStartLux", "number", title: "They start to glow when outdoor light falls below (lux), and reach full brightness at 10 lux", defaultValue: 400, width: 4
+            input "duskLampLeadMinutes", "number", title: "...but no earlier than this many minutes before sunset", defaultValue: 60, width: 4
+            input "duskLampOffset", "number", title: "Clock fallback: start this many minutes after sunset whatever the sensor says (full 20 minutes later)", defaultValue: 0, width: 4
+            input "duskLampLevel", "number", title: "Full brightness", defaultValue: 100, width: 4
+            input "duskLampKelvin", "number", title: "Starting white (K); from there the color only gets warmer, to orange-red at the cutoff", defaultValue: 2700, width: 4
+            input "duskLampCutoff", "text", title: "Nothing starts after, and the color arc ends at (HH:mm, 24h)", defaultValue: "20:00", width: 4
         }
 
         section("<b>Sensor Health</b>") {
@@ -409,6 +414,7 @@ def initialize() {
     if (kzActive()) state.kzLastMotionAt = now()
     else if (kitchenZoneSensors && !state.kzDimmed) runIn(((kzDimMinutes ?: 5) as Integer) * 60, "kzDimCheck")
 
+    if (state.duskLamp && state.duskLampDay == new Date().format("yyyy-MM-dd", location.timeZone)) runIn(60, "duskLampStep", [overwrite: true])
     if (state.lastPirAt == null) state.lastPirAt = now()
     armRadarTrust()
 
@@ -966,9 +972,13 @@ Long todaysSunsetMs() {
 }
 
 /**
- * Lamps in another room (v1.66: the nursery's giraffe lamp, until now a fixed 18:30 Hue routine that also ran in an
- * empty house). Once per evening, between sunset (+ offset) and the cutoff, while somebody is downstairs. Switching
- * one off afterwards is final for that evening: movement downstairs must never relight a sleeping child's room.
+ * Lamps in another room (the nursery's giraffe lamp; until v1.66 a fixed 18:30 Hue routine that also ran in an empty
+ * house). v1.67: they follow the dusk. Once per evening, while somebody is downstairs, a lamp comes up from 1% as the
+ * outdoor light falls (duskLampStartLux down to 10 lux; the clock completes it 20 minutes after sunset + offset, and it
+ * never takes less than 5 minutes), then its color drifts warmer until the cutoff: 2700 K to 2000 K, then amber to
+ * orange-red on a color bulb. Nothing new starts after the cutoff and nothing here switches a lamp off. A lamp somebody
+ * switched off or re-set by hand is left alone for the rest of that evening: movement downstairs must never relight a
+ * sleeping child's room.
  */
 void duskLampCheck(String why) {
     if (!duskLamps || appPaused) return
@@ -977,21 +987,103 @@ void duskLampCheck(String why) {
     if (!state.presenceActive) return
     Long sunset = todaysSunsetMs()
     if (sunset == null) return
-    long start = sunset + ((duskLampOffset ?: 0) as Long) * 60000L
-    if (now() < start) return
-    Integer cutoff = hhmmMinutes(duskLampCutoff ?: "20:00")
-    if (cutoff == null) cutoff = 20 * 60
-    def cal = java.util.Calendar.getInstance(location.timeZone)
-    Integer nowMins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-    if (nowMins >= cutoff) return
+    long clockStart = sunset + ((duskLampOffset ?: 0) as Long) * 60000L
+    long windowStart = sunset - ((duskLampLeadMinutes != null ? duskLampLeadMinutes : 60) as Long) * 60000L
+    if (now() < windowStart) return
+    BigDecimal startLux = (duskLampStartLux != null ? duskLampStartLux : 400) as BigDecimal
+    def lux = outdoorLuxSensor?.currentIlluminance
+    boolean darkEnough = startLux > 0 && lux != null && (lux as BigDecimal) < startLux
+    if (now() < clockStart && !darkEnough) return
+    if (duskMinutesNow() >= duskCutoffMinutes()) return
     state.duskLampDay = today
-    Integer level = (duskLampLevel ?: 100) as Integer
-    List lit = duskLamps.findAll { it.currentSwitch != "on" }
-    lit.each { dev ->
-        try { dev.setLevel(level) } catch (e) { log.warn "${dev.displayName}: could not switch on at dusk (${e.message})" }
+    state.duskLamp = [start: now(), clockStart: clockStart, best: 0.0, last: [:], done: []]
+    log.info "Dusk lamps starting (${why}; outdoor ${lux} lux, sunset ${new Date(sunset).format('HH:mm', location.timeZone)}): ${duskLamps*.displayName.join(', ')}"
+    duskLampStep()
+}
+
+Integer duskCutoffMinutes() {
+    Integer c = hhmmMinutes(duskLampCutoff ?: "20:00")
+    return c != null ? c : 20 * 60
+}
+
+Integer duskMinutesNow() {
+    def cal = java.util.Calendar.getInstance(location.timeZone)
+    return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+}
+
+/** Brightness progress 0..1: outdoor light or the clock, whichever is further; never back; at least 5 minutes from the start. */
+BigDecimal duskBrightness(Map d) {
+    BigDecimal startLux = (duskLampStartLux != null ? duskLampStartLux : 400) as BigDecimal
+    BigDecimal endLux = 10.0
+    def lux = outdoorLuxSensor?.currentIlluminance
+    BigDecimal light = (startLux > endLux && lux != null) ? (startLux - (lux as BigDecimal)) / (startLux - endLux) : 0.0
+    BigDecimal clock = (now() - (d.clockStart as Long)) / (20 * 60000.0)
+    BigDecimal prog = [light, clock, (d.best ?: 0.0) as BigDecimal].max()
+    BigDecimal cap = (now() - (d.start as Long)) / (5 * 60000.0)
+    if (prog > cap) prog = cap
+    return prog < 0.0 ? 0.0 : (prog > 1.0 ? 1.0 : prog)
+}
+
+/** Color progress 0..1: from the start of the evening's run to the cutoff. */
+BigDecimal duskWarmth(Map d) {
+    def cal = java.util.Calendar.getInstance(location.timeZone)
+    Integer c = duskCutoffMinutes()
+    cal.set(java.util.Calendar.HOUR_OF_DAY, (c / 60) as Integer); cal.set(java.util.Calendar.MINUTE, c % 60); cal.set(java.util.Calendar.SECOND, 0)
+    long end = cal.timeInMillis
+    long start = d.start as Long
+    if (end <= start) return 1.0
+    BigDecimal q = (now() - start) / ((end - start) as BigDecimal)
+    return q < 0.0 ? 0.0 : (q > 1.0 ? 1.0 : q)
+}
+
+def duskLampStep() {
+    Map d = state.duskLamp as Map
+    if (!d || !duskLamps || appPaused) return
+    BigDecimal prog = duskBrightness(d)
+    if (prog > ((d.best ?: 0.0) as BigDecimal)) d.best = prog
+    BigDecimal q = duskWarmth(d)
+    Integer target = (duskLampLevel ?: 100) as Integer
+    Integer level = Math.max(1, Math.round((target * prog) as double) as Integer)
+    Integer kStart = (duskLampKelvin ?: 2700) as Integer
+    Map last = (d.last ?: [:]) as Map
+    List done = (d.done ?: []) as List
+    duskLamps.each { dev ->
+        String id = dev.id.toString()
+        if (id in done) return
+        Integer was = last[id] as Integer
+        if (was != null) {
+            // Ours to move only while it is as we left it: off, or a level we did not set, is somebody's choice
+            Integer cur = (dev.currentValue("level") ?: 0) as Integer
+            if (dev.currentSwitch != "on" || Math.abs(cur - was) > 4) {
+                done << id
+                log.info "${dev.displayName} was ${dev.currentSwitch != 'on' ? 'switched off' : 'set to ' + cur + '%'} by hand - left alone for the rest of the evening"
+                return
+            }
+        } else if (dev.currentSwitch == "on") {
+            done << id       // already on when the evening's run began: theirs
+            return
+        }
+        try {
+            if (q < 0.5 || !dev.hasCommand("setColor")) {
+                Integer k = (kStart - ((kStart - 2000) * Math.min(1.0, q * 2))) as Integer
+                k = Math.max(2000, ((Math.round(k / 50.0) as Integer) * 50))
+                if (dev.hasCommand("setColorTemperature")) dev.setColorTemperature(k, level, 100)
+                else dev.setLevel(level, 100)
+            } else {
+                // amber (hue 9, about 32 degrees) to orange-red (hue 4), deepening
+                BigDecimal r = (q - 0.5) * 2
+                dev.setColor([hue: Math.round((9 - 5 * r) as double) as Integer, saturation: Math.round((85 + 15 * r) as double) as Integer, level: level])
+            }
+            last[id] = level
+        } catch (e) {
+            log.warn "${dev.displayName}: dusk lamp command failed (${e.message})"
+        }
     }
-    if (lit) log.info "Dusk lamps on (${why}): ${lit*.displayName.join(', ')} at ${level}%"
-    else logDebug "Dusk lamps: already on"
+    d.last = last; d.done = done
+    state.duskLamp = d
+    boolean live = duskLamps.any { !(it.id.toString() in done) }
+    if (live && duskMinutesNow() < duskCutoffMinutes() && q < 1.0) runIn(120, "duskLampStep", [overwrite: true])
+    else logDebug "Dusk lamps: finished for the evening"
 }
 
 def presenceTimedOut() {
