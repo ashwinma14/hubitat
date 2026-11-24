@@ -6,6 +6,8 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.66 - dusk lamps: lamps in another room (the nursery's giraffe lamp) go on once per evening between sunset
+ *                  and a cutoff while somebody is downstairs; never in an empty house, never twice, never switched off
  *  Version: 1.65 - the dawn curve takes at least dawnMinMinutes (10): on a weekend predawn ends after first light, and the
  *                  curve started at 84% in one 3-second step; it steps every minute while daylight leads the clock
  *  Version: 1.64 - the door from the garage into the house lights an empty, dark downstairs the moment it opens
@@ -151,7 +153,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.65" }
+def appVersion() { return "1.66" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -294,6 +296,14 @@ def mainPage() {
             input "darkRoomMinFactor", "number", title: "When the room turned on because it measured dark, never run below this factor (%) until it turns off", defaultValue: 55, required: true
             paragraph "Dining runs 50% / 75% / 100% as the factor reaches 55 / 75 / 100; the cans (a dimmer since 2026-10-14) scale with the factor like the pendants. While the factor is rising (dusk, morning ramp) the living room, hallway and dining never step down; when it is falling (a brightening morning) it steps down one band at a time, at most one step per the interval above."
             paragraph adaptiveStatus()
+        }
+
+        section("<b>Dusk lamps (another room)</b>") {
+            paragraph "Lamps outside the great room, such as a child's bedroom lamp, that should be on when it gets dark and somebody is home. They are switched on once per evening: at sunset if somebody is downstairs, or at the first movement downstairs after sunset, and never after the cutoff. Nothing here switches them off, and an empty house never switches them on."
+            input "duskLamps", "capability.switchLevel", title: "Lamps to switch on at dusk", required: false, multiple: true
+            input "duskLampOffset", "number", title: "Minutes after sunset (negative = before)", defaultValue: 0, width: 4
+            input "duskLampCutoff", "text", title: "Never switch them on after (HH:mm, 24h)", defaultValue: "20:00", width: 4
+            input "duskLampLevel", "number", title: "Brightness", defaultValue: 100, width: 4
         }
 
         section("<b>Sensor Health</b>") {
@@ -942,7 +952,46 @@ void zoneActive() {
     if (!wasAlreadyPresent) {
         logDebug "Presence detected - someone is here"
         evaluateLighting("presence activated")
+        duskLampCheck("somebody came downstairs")
     }
+}
+
+// ==================== DUSK LAMPS ====================
+
+/** Today's sunset as epoch ms, or null. */
+Long todaysSunsetMs() {
+    try { return getSunriseAndSunset().sunset.time } catch (e) { }
+    try { return location.sunset.time } catch (e) { }
+    return null
+}
+
+/**
+ * Lamps in another room (v1.66: the nursery's giraffe lamp, until now a fixed 18:30 Hue routine that also ran in an
+ * empty house). Once per evening, between sunset (+ offset) and the cutoff, while somebody is downstairs. Switching
+ * one off afterwards is final for that evening: movement downstairs must never relight a sleeping child's room.
+ */
+void duskLampCheck(String why) {
+    if (!duskLamps || appPaused) return
+    String today = new Date().format("yyyy-MM-dd", location.timeZone)
+    if (state.duskLampDay == today) return
+    if (!state.presenceActive) return
+    Long sunset = todaysSunsetMs()
+    if (sunset == null) return
+    long start = sunset + ((duskLampOffset ?: 0) as Long) * 60000L
+    if (now() < start) return
+    Integer cutoff = hhmmMinutes(duskLampCutoff ?: "20:00")
+    if (cutoff == null) cutoff = 20 * 60
+    def cal = java.util.Calendar.getInstance(location.timeZone)
+    Integer nowMins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    if (nowMins >= cutoff) return
+    state.duskLampDay = today
+    Integer level = (duskLampLevel ?: 100) as Integer
+    List lit = duskLamps.findAll { it.currentSwitch != "on" }
+    lit.each { dev ->
+        try { dev.setLevel(level) } catch (e) { log.warn "${dev.displayName}: could not switch on at dusk (${e.message})" }
+    }
+    if (lit) log.info "Dusk lamps on (${why}): ${lit*.displayName.join(', ')} at ${level}%"
+    else logDebug "Dusk lamps: already on"
 }
 
 def presenceTimedOut() {
@@ -2203,6 +2252,7 @@ def ambientStep(String reason) {
 }
 
 def ambientRecheck() {
+    duskLampCheck("sunset")
     brightRoomSafetyNet()
     ambientStep("recheck")
 }
