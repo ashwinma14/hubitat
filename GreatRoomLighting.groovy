@@ -6,6 +6,7 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.68 - the dusk lamps' color arc ends at amber, not orange-red
  *  Version: 1.67 - dusk lamps follow the dusk: brightness rises from 1% as the outdoor light falls, and the color drifts
  *                  from 2700 K through amber to orange-red by the cutoff; a lamp touched by hand is left for the evening
  *  Version: 1.66 - dusk lamps: lamps in another room (the nursery's giraffe lamp) go on once per evening between sunset
@@ -155,7 +156,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.67" }
+def appVersion() { return "1.68" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -307,7 +308,7 @@ def mainPage() {
             input "duskLampLeadMinutes", "number", title: "...but no earlier than this many minutes before sunset", defaultValue: 60, width: 4
             input "duskLampOffset", "number", title: "Clock fallback: start this many minutes after sunset whatever the sensor says (full 20 minutes later)", defaultValue: 0, width: 4
             input "duskLampLevel", "number", title: "Full brightness", defaultValue: 100, width: 4
-            input "duskLampKelvin", "number", title: "Starting white (K); from there the color only gets warmer, to orange-red at the cutoff", defaultValue: 2700, width: 4
+            input "duskLampKelvin", "number", title: "Starting white (K); from there the color only gets warmer, to amber at the cutoff", defaultValue: 2700, width: 4
             input "duskLampCutoff", "text", title: "Nothing starts after, and the color arc ends at (HH:mm, 24h)", defaultValue: "20:00", width: 4
         }
 
@@ -975,8 +976,8 @@ Long todaysSunsetMs() {
  * Lamps in another room (the nursery's giraffe lamp; until v1.66 a fixed 18:30 Hue routine that also ran in an empty
  * house). v1.67: they follow the dusk. Once per evening, while somebody is downstairs, a lamp comes up from 1% as the
  * outdoor light falls (duskLampStartLux down to 10 lux; the clock completes it 20 minutes after sunset + offset, and it
- * never takes less than 5 minutes), then its color drifts warmer until the cutoff: 2700 K to 2000 K, then amber to
- * orange-red on a color bulb. Nothing new starts after the cutoff and nothing here switches a lamp off. A lamp somebody
+ * never takes less than 5 minutes), then its color drifts warmer until the cutoff: 2700 K to 2000 K, then into amber
+ * on a color bulb (not on to red). Nothing new starts after the cutoff and nothing here switches a lamp off. A lamp somebody
  * switched off or re-set by hand is left alone for the rest of that evening: movement downstairs must never relight a
  * sleeping child's room.
  */
@@ -1070,9 +1071,10 @@ def duskLampStep() {
                 if (dev.hasCommand("setColorTemperature")) dev.setColorTemperature(k, level, 100)
                 else dev.setLevel(level, 100)
             } else {
-                // amber (hue 9, about 32 degrees) to orange-red (hue 4), deepening
+                // from the candle white into amber (hue 9 to 7, about 32 to 25 degrees), deepening; it stops well short
+                // of red (v1.68, by request: the first arc ran on to hue 4, orange-red)
                 BigDecimal r = (q - 0.5) * 2
-                dev.setColor([hue: Math.round((9 - 5 * r) as double) as Integer, saturation: Math.round((85 + 15 * r) as double) as Integer, level: level])
+                dev.setColor([hue: Math.round((9 - 2 * r) as double) as Integer, saturation: Math.round((75 + 15 * r) as double) as Integer, level: level])
             }
             last[id] = level
         } catch (e) {
