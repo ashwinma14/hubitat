@@ -113,6 +113,23 @@ turns off for an empty house; scene changes, mode changes, wind-down, TV time, a
 six-hour limit and the three-presses rule leave it alone; at `partyTo` the hand-set lights go back to the automation. First used 2026-11-08 13:00-18:00;
 switched off again on 2026-11-09 (`partyDate` is MM-DD, so a party mode left on would return on the same day next year).
 
+## Great Room: dead radar and lost turn-ons (v1.69, 2026-12-09)
+
+- **Kitchen radar (FP1E, device 398).** It is mains powered. Unplugged on 2026-12-08 at 17:37 while saying "occupied", its
+  last word held the room on and the kitchen side undimmed through the next morning: the two-hour radar trust (v1.62) is
+  renewed by every walk past a motion sensor. The radar now counts only while alive: not when the hub marks it offline, and
+  not when it says "occupied" but has neither changed nor repeated its room state or activity for `kitchenRadarStaleMinutes`
+  (120; 0 = offline only). The driver can go back to "online" after a hub restart with the sensor still unplugged, so the
+  health status alone is not enough. One notification when it dies, one when it is back (every 15 minutes check).
+- **Scene verification.** `verifyLit` runs 22 s after a scene's fade and re-sends the level to any light the automation
+  last set above 0 that still reports off (three tries: +25 s, +60 s, +60 s, then a warning). Hand-held lights are left
+  alone. Counterpart of `verifyAllOff`. Cause: 2026-12-03 16:02, the dining, hallway and cans dimmers all missed a 60 s
+  fade-in.
+- **"Ambient factor 55% -> 35%" with the scene still at 55%** is the dark-room floor (`darkRoomMinFactor`), not a bug: a
+  room that turned on because it measured dark never runs below that factor until it turns off. The log line now says so.
+- A test harness for the app lives outside the repo (stub hub in Groovy); the checks for this version are the radar's
+  alive/dead cases, the notification, the re-send and its limits, and each scene running.
+
 ## Govee Holiday Scenes (app 590)
 
 Lights: string lights 433 (H7021, 96 ft, 30 bulbs), deck lights 434 (H7067, 15), Front String

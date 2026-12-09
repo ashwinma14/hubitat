@@ -6,6 +6,13 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.69 - the kitchen radar counts only while it is alive: on 2026-12-08 it lost power at 17:37 saying "occupied"
+ *                  and that last word kept the room lit and the kitchen side undimmed all the next morning (the two-hour
+ *                  radar trust is renewed by every walk past). Offline, or "occupied" with nothing heard for
+ *                  kitchenRadarStaleMinutes (120), it is ignored and a notification goes out; a scene is checked after
+ *                  its fade and re-sent to any light that did not come on (2026-12-03 16:02: the dining, hallway and
+ *                  cans dimmers all missed the turn-on and the room sat half lit for 57 minutes); the ambient log line
+ *                  says when the dark-room floor keeps the levels where they are
  *  Version: 1.68 - the dusk lamps' color arc ends at amber, not orange-red
  *  Version: 1.67 - dusk lamps follow the dusk: brightness rises from 1% as the outdoor light falls, and the color drifts
  *                  from 2700 K through amber to orange-red by the cutoff; a lamp touched by hand is left for the evening
@@ -156,7 +163,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.68" }
+def appVersion() { return "1.69" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -314,6 +321,7 @@ def mainPage() {
 
         section("<b>Sensor Health</b>") {
             input "athomStaleMinutes", "number", title: "Treat Athom as dead after no events for (minutes)", defaultValue: 30, required: true
+            input "kitchenRadarStaleMinutes", "number", title: "Kitchen radar: ignore an 'occupied' it has not confirmed or changed for this many minutes (it reports activity while somebody is there; 0 = only when the hub marks it offline)", defaultValue: 120, required: true
             input "notifyDevices", "capability.notification", title: "Notify these devices on sensor failure/recovery", multiple: true, required: false
         }
 
@@ -800,7 +808,63 @@ def isAthomStale() {
     }
 }
 
+/** When the kitchen radar last said anything about the room (its state or activity changing), epoch ms; 0 if unknown. */
+long kitchenRadarHeardAt() {
+    long t = 0L
+    ["roomState", "roomActivity"].each { a ->
+        try {
+            def d = kitchenPresence?.currentState(a)?.date
+            if (d != null) t = Math.max(t, d.time as long)
+        } catch (e) { }
+    }
+    return t
+}
+
+/**
+ * The kitchen radar's word counts only while the sensor is alive (v1.69). Dead means the hub marks it offline, or it
+ * says "occupied" and has neither repeated nor changed anything for kitchenRadarStaleMinutes: with somebody in range it
+ * reports activity all the time, so a long-unchanged "occupied" is the last word of a sensor that lost power or its
+ * network (2026-12-08 17:37; the driver even went back to "online" after a hub restart the next morning).
+ */
+boolean kitchenRadarAlive() {
+    if (!kitchenPresence) return false
+    try {
+        if (kitchenPresence.currentValue("healthStatus") == "offline") return false
+        Integer mins = (kitchenRadarStaleMinutes == null ? 120 : kitchenRadarStaleMinutes) as Integer
+        if (mins <= 0 || kitchenPresence.currentValue("roomState") != "occupied") return true
+        long heard = kitchenRadarHeardAt()
+        return heard == 0L || now() - heard <= mins * 60000L
+    } catch (e) {
+        logDebug "kitchenRadarAlive check failed: ${e.message}"
+        return true
+    }
+}
+
+boolean kitchenRadarOccupied() {
+    return kitchenPresence?.currentValue("roomState") == "occupied" && kitchenRadarAlive()
+}
+
+/** Tell somebody once when the kitchen radar dies, and once when it is back. */
+void checkKitchenRadarHealth() {
+    if (!kitchenPresence) return
+    boolean alive = kitchenRadarAlive()
+    if (!alive && !state.kitchenRadarAlerted) {
+        state.kitchenRadarAlerted = true
+        boolean offline = kitchenPresence.currentValue("healthStatus") == "offline"
+        long heard = kitchenRadarHeardAt()
+        String since = heard ? new Date(heard).format("EEE HH:mm", location.timeZone) : "unknown"
+        String what = offline ? "is offline" : "has said 'occupied' without a word since ${since}"
+        log.warn "${kitchenPresence.displayName} ${what} - not counting it for presence until it reports again. Check its power."
+        notifyAll("Great Room: the kitchen presence sensor ${what}. It is being ignored until it reports again - check that it is plugged in.")
+    } else if (alive && state.kitchenRadarAlerted) {
+        state.kitchenRadarAlerted = false
+        log.info "${kitchenPresence.displayName} is reporting again - counting it for presence"
+        notifyAll("Great Room: the kitchen presence sensor is reporting again.")
+    }
+}
+
 def checkSensorHealth() {
+    checkKitchenRadarHealth()
     if (!livingRoomPresence) return
     boolean stale = isAthomStale()
     Integer mins = (athomStaleMinutes ?: 30) as Integer
@@ -864,7 +928,7 @@ void unstickMotionZone() {
 /** Any motion sensor the app watches other than the Athom. */
 boolean anyLiveSensorActive() {
     if (kitchenZoneSensors?.any { it.currentMotion == "active" }) return true
-    if (kitchenPresence?.currentValue("roomState") == "occupied" && radarTrusted()) return true
+    if (kitchenRadarOccupied() && radarTrusted()) return true
     return lrMotionSensor?.currentMotion == "active"
 }
 
@@ -913,8 +977,8 @@ def isTruePresenceDetected() {
     // Check FP1E roomState attribute
     if (kitchenPresence) {
         def roomState = kitchenPresence.currentValue("roomState")
-        fp1ePresent = (roomState == "occupied")
-        logDebug "FP1E roomState: ${roomState} -> ${fp1ePresent ? 'present' : 'not present'}"
+        fp1ePresent = kitchenRadarOccupied()
+        logDebug "FP1E roomState: ${roomState}${roomState == 'occupied' && !fp1ePresent ? ' (sensor silent or offline - ignored)' : ''} -> ${fp1ePresent ? 'present' : 'not present'}"
     }
     
     def result = athomPresent || fp1ePresent
@@ -1389,7 +1453,7 @@ long mmwaveEmptyMinutes() {
 
 boolean kzActive() {
     if (kitchenZoneSensors?.any { it.currentMotion == "active" }) return true
-    return kitchenPresence?.currentValue("roomState") == "occupied"
+    return kitchenRadarOccupied()
 }
 
 def kzActiveHandler(evt) {
@@ -2074,7 +2138,8 @@ Integer ambientFactor(boolean commit = true) {
     }
     state.ambientFactor = target
     state.ambientChangedAt = now()
-    log.info "Ambient factor ${last}% -> ${target}% (outdoor ${lux} lux)"
+    Integer floor = (state.factorFloor ?: 0) as Integer
+    log.info "Ambient factor ${last}% -> ${target}% (outdoor ${lux} lux)" + (floor > target ? "; the room itself measured dark, so the levels stay at ${floor}% until it turns off and only the color follows" : "")
     return target
 }
 
@@ -2291,6 +2356,67 @@ def setLevelSmooth(dev, Number level, Number seconds) {
         logDebug "${dev.displayName}: setLevel with duration failed (${e.message}); plain setLevel"
         dev.setLevel(lvl)
     }
+    if (lvl > 0) armVerifyLit(sec)
+}
+
+/** Look at the lights once this command's fade is over, unless a look is already on its way. */
+void armVerifyLit(Integer fadeSeconds) {
+    if (((state.verifyLitAt ?: 0L) as Long) > now()) return
+    Integer wait = fadeSeconds + 22
+    state.verifyLitAt = now() + wait * 1000L
+    state.litRetries = 0
+    runIn(wait, "verifyLit")
+}
+
+/**
+ * A turn-on can be lost the same way a turn-off can (verifyAllOff): on 2026-12-03 at 16:02 the dining, hallway and cans
+ * dimmers all missed the night scene's 60-second fade-in and the room sat half lit until the next motion 57 minutes
+ * later. After a scene's fade, any light the automation last set above 0 that still reports off gets its level again,
+ * up to three times. A light somebody holds by hand is theirs; one still inside its own fade is looked at later.
+ */
+def verifyLit() {
+    state.verifyLitAt = 0L
+    if (appPaused || state.turningOff || !state.currentScene || state.currentScene == "off") return
+    long t = now()
+    long later = 0L
+    List dark = []
+    [diningSwitch, hallwaySwitch, kitchenCans, kitchenPendant, bookcaseGOLamp, bookcaseColorLamp, lrHueLights].findAll { it }.each { dev ->
+        Map c = commandedFor(dev)
+        if (c?.level == null || (c.level as Integer) <= 0) return
+        if (dev.currentSwitch == "on" || overridden(dev)) return
+        long until = (c.until ?: 0L) as Long
+        if (t < until) { later = Math.max(later, until); return }
+        dark << dev
+    }
+    if (!dark) {
+        if (later > t) {
+            Integer wait = (((later - t) / 1000L) as Integer) + 2
+            state.verifyLitAt = t + wait * 1000L
+            runIn(wait, "verifyLit")
+        }
+        return
+    }
+    Integer n = ((state.litRetries ?: 0) as Integer) + 1
+    state.litRetries = n
+    String names = dark*.displayName.join(", ")
+    if (n > 3) {
+        log.warn "Still off after three more commands: ${names} - the switch is not taking commands (radio or driver); check it"
+        return
+    }
+    log.warn "Did not come on with the scene: ${names} - sending again (${n} of 3)"
+    state.lastAutomationAction = now()
+    dark.each { dev ->
+        Integer lvl = commandedFor(dev).level as Integer
+        noteCommand(dev, lvl, 3)
+        try {
+            if (dev.hasCommand("setLevel")) dev.setLevel(lvl, 3) else dev.on()
+        } catch (e) {
+            log.warn "${dev.displayName}: re-send failed (${e.message})"
+        }
+    }
+    Integer wait = n == 1 ? 25 : 60
+    state.verifyLitAt = now() + wait * 1000L
+    runIn(wait, "verifyLit")
 }
 
 /**
