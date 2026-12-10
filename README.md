@@ -130,6 +130,12 @@ switched off again on 2026-11-09 (`partyDate` is MM-DD, so a party mode left on 
 - A test harness for the app lives outside the repo (stub hub in Groovy); the checks for this version are the radar's
   alive/dead cases, the notification, the re-send and its limits, and each scene running.
 
+## Great Room: warm glow on the dimmed ceiling (v1.70, 2026-12-09)
+
+When the living-room ceiling drops to half for an empty living room it also goes to `lrDimKelvin` (2200 K; never cooler
+than the scene; 0 keeps the scene's color), sent as one color-temperature-with-level command. It returns to the scene's
+color when somebody comes back, and a scene re-applied while the ceiling is dimmed keeps the glow on the ceiling only.
+
 ## Govee Holiday Scenes (app 590)
 
 Lights: string lights 433 (H7021, 96 ft, 30 bulbs), deck lights 434 (H7067, 15), Front String

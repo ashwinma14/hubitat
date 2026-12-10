@@ -6,6 +6,9 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.70 - the living-room ceiling dims to a warm glow: when it drops to half for an empty living room its color
+ *                  goes to lrDimKelvin (2200 K, never cooler than the scene) in the same command as the level, and back
+ *                  to the scene's color when somebody returns (by request, 2026-12-09; 0 = keep the scene's color)
  *  Version: 1.69 - the kitchen radar counts only while it is alive: on 2026-12-08 it lost power at 17:37 saying "occupied"
  *                  and that last word kept the room lit and the kitchen side undimmed all the next morning (the two-hour
  *                  radar trust is renewed by every walk past). Offline, or "occupied" with nothing heard for
@@ -163,7 +166,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.69" }
+def appVersion() { return "1.70" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -278,6 +281,7 @@ def mainPage() {
             input "nightKelvin", "number", title: "Night, and the day scene once dark outside (K)", defaultValue: 2700, width: 3
             input "windDownKelvin", "number", title: "Wind-down (K)", defaultValue: 2400, width: 3
             input "predawnKelvin", "number", title: "Predawn (K)", defaultValue: 2200, width: 3
+            input "lrDimKelvin", "number", title: "Living-room ceiling while dimmed for an empty living room (K; a warm glow, never cooler than the scene; 0 = keep the scene's color)", defaultValue: 2200, width: 12
         }
 
         section("<b>Scene Settings - TV Time</b>") {
@@ -1728,9 +1732,24 @@ def applyLrZoneLevel(Boolean occupied) {
         return
     }
     state.lastAutomationAction = now()
-    setLevelSmooth(lrHueLights, lrLevel, 5)
+    // Level and color in one command where the driver takes it (v1.70): dimmed is a warm glow, occupied is the scene's
+    // color again. Two commands a moment apart have lost the second on this bridge before (2026-11-12 15:14).
+    Integer sceneK = sceneKelvin(kind)
+    Integer k = occupied ? sceneK : lrGlowKelvin(sceneK)
+    boolean colored = false
+    if (ctEnabled != false && (lrLevel as Integer) > 0 && lrHueLights?.hasCommand("setColorTemperature") && !overridden(lrHueLights)) {
+        try {
+            noteCommand(lrHueLights, lrLevel as Integer, 5)
+            lrHueLights.setColorTemperature(k, lrLevel as Integer, 5)
+            armVerifyLit(5)
+            colored = true
+        } catch (e) {
+            logDebug "${lrHueLights.displayName}: setColorTemperature with level failed (${e.message}); level only"
+        }
+    }
+    if (!colored) setLevelSmooth(lrHueLights, lrLevel, 5)
     rememberLevels([lr: lrLevel])
-    logDebug "LR zone level -> ${lrLevel}% (${occupied ? 'occupied' : 'unoccupied'})"
+    logDebug "LR zone level -> ${lrLevel}% (${occupied ? 'occupied' : 'unoccupied'})${colored ? ', ' + k + ' K' : ''}"
 }
 
 def modeHandler(evt) {
@@ -2455,9 +2474,16 @@ void applySceneColor(String scene, Map levels) {
         def dev = pair[0]
         if (!dev || !dev.hasCommand("setColorTemperature")) return
         if (((pair[1] ?: 0) as Integer) <= 0 || overridden(dev)) return
-        try { dev.setColorTemperature(k) } catch (e) { logDebug "${dev.displayName}: setColorTemperature failed (${e.message})" }
+        Integer kk = ("${dev.id}" == "${lrHueLights?.id}" && state.lrDimmed) ? lrGlowKelvin(k) : k
+        try { dev.setColorTemperature(kk) } catch (e) { logDebug "${dev.displayName}: setColorTemperature failed (${e.message})" }
     }
     state.sceneKelvin = k
+}
+
+/** The ceiling's color while it is dimmed for an empty living room: the warm glow, or the scene's color if that is warmer. */
+Integer lrGlowKelvin(Integer sceneK) {
+    Integer glow = (lrDimKelvin == null ? 2200 : lrDimKelvin) as Integer
+    return glow <= 0 ? sceneK : Math.min(sceneK, glow)
 }
 
 /** Re-apply the current day/night scene when the ambient band changes while the room is on. */
