@@ -136,6 +136,16 @@ When the living-room ceiling drops to half for an empty living room it also goes
 than the scene; 0 keeps the scene's color), sent as one color-temperature-with-level command. It returns to the scene's
 color when somebody comes back, and a scene re-applied while the ceiling is dimmed keeps the glow on the ceiling only.
 
+## Dimmer ceilings for the Warm Glow BR30 bulbs (2026-12-13)
+
+The seven cans on the kitchen (399, ZEN77), dining (119, ZEN72) and hallway (128, ZEN27) dimmers now hold Philips Warm
+Glow BR30 bulbs. On these dimmers the bulbs reach full output at about 60% and go dark near 99% (cans dark at 99%, lit at
+95%; found by stepping the level). Each dimmer's Maximum Brightness (parameter 11) is therefore 60%, which rescales the
+0-100% the app sends onto the range the bulbs respond to; the ZEN27 also needs the Advanced driver's "Brightness
+Correction" on. Changing parameter 11 makes the dimmer report a new level, which the app reads as a manual change:
+re-send the scene level right after. Tune by eye with that one number per dimmer. The app's `dayKelvin` is 3200 since
+the same day (4000 looked too cold in the living room).
+
 ## Govee Holiday Scenes (app 590)
 
 Lights: string lights 433 (H7021, 96 ft, 30 bulbs), deck lights 434 (H7067, 15), Front String
