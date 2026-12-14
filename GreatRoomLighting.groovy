@@ -6,6 +6,10 @@
  *
  *  Author: Claude (for Ashwin)
  *  Date: 2026-02-12
+ *  Version: 1.71 - a scene that switches a light off says so: TV time (and predawn's dining light) used a bare off()
+ *                  that left the previous scene's level on record, so v1.69's verifyLit took the dark lights for a lost
+ *                  turn-on and lit them again three times during a movie (2026-12-14 14:40). Every off and every TV
+ *                  level now goes through the command record
  *  Version: 1.70 - the living-room ceiling dims to a warm glow: when it drops to half for an empty living room its color
  *                  goes to lrDimKelvin (2200 K, never cooler than the scene) in the same command as the level, and back
  *                  to the scene's color when somebody returns (by request, 2026-12-09; 0 = keep the scene's color)
@@ -166,7 +170,7 @@ preferences {
     page(name: "mainPage")
 }
 
-def appVersion() { return "1.70" }
+def appVersion() { return "1.71" }
 
 def mainPage() {
     dynamicPage(name: "mainPage", title: "Great Room Lighting Controller", install: true, uninstall: true) {
@@ -2378,6 +2382,13 @@ def setLevelSmooth(dev, Number level, Number seconds) {
     if (lvl > 0) armVerifyLit(sec)
 }
 
+/** Off, on the record: a bare off() leaves the last scene's level as "commanded" and verifyLit lights it again (v1.71). */
+void switchOff(dev) {
+    if (!dev) return
+    noteCommand(dev, 0, 0)
+    dev.off()
+}
+
 /** Look at the lights once this command's fade is over, unless a look is already on its way. */
 void armVerifyLit(Integer fadeSeconds) {
     if (((state.verifyLitAt ?: 0L) as Long) > now()) return
@@ -2691,7 +2702,7 @@ def applyPredawnScene() {
 
     // Gentle wake: low warm light only - the dining Edisons stay off, the cans follow their predawn level (0 = off)
     Integer fade = sceneFade(null)
-    if (!overridden(diningSwitch)) diningSwitch?.off()
+    if (!overridden(diningSwitch)) switchOff(diningSwitch)
     setLevelSmooth(hallwaySwitch, predawnHallwayLevel ?: 20, fade)
     applyCansLevel(cansDimmable() ? ((predawnCansLevel ?: 0) as Integer) : 0, fade)
     setLevelSmooth(kitchenPendant, predawnKitchenPendantLevel ?: 10, fade)
@@ -2741,21 +2752,19 @@ def applyTvScene() {
     state.lastAutomationAction = now()
     
     // Accent lights - very warm (2200K) and dim
+    Integer tvLevel = (tvBookcaseLevel ?: 15) as Integer
     bookcaseGOLamp?.setColorTemperature(2200)
-    bookcaseGOLamp?.setLevel(tvBookcaseLevel ?: 15)
+    if (bookcaseGOLamp) { noteCommand(bookcaseGOLamp, tvLevel, 0); bookcaseGOLamp.setLevel(tvLevel) }
     bookcaseColorLamp?.setColorTemperature(2200)
-    bookcaseColorLamp?.setLevel(tvBookcaseLevel ?: 15)
+    if (bookcaseColorLamp) { noteCommand(bookcaseColorLamp, tvLevel, 0); bookcaseColorLamp.setLevel(tvLevel) }
     
     // Kitchen pendant as subtle ambient light
-    kitchenPendant?.setLevel(5)
+    if (kitchenPendant) { noteCommand(kitchenPendant, 5, 0); kitchenPendant.setLevel(5) }
     
     // Turn off other lights
     if (tvOtherLightsOff != false) {
         unschedule("cansOnDelayed")
-        diningSwitch?.off()
-        hallwaySwitch?.off()
-        kitchenCans?.off()
-        lrHueLights?.off()
+        [diningSwitch, hallwaySwitch, kitchenCans, lrHueLights].each { switchOff(it) }
     }
     
     activatorSwitch?.off()
